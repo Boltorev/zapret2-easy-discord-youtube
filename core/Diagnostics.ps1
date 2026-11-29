@@ -25,6 +25,11 @@ function Get-ProcessPathsByName {
 }
 
 function Invoke-EasyDiagnostics {
+    param(
+        # GUI: не задавать вопросы через Read-Host (окно консоли может быть скрыто).
+        [switch]$NoPrompt
+    )
+
     Write-EasyBanner 'ДИАГНОСТИКА'
 
     # 1. права
@@ -41,9 +46,7 @@ function Invoke-EasyDiagnostics {
     if ($root -match '(?i)onedrive') {
         Write-DiagWarn 'Папка внутри OneDrive: синхронизация может мешать службе и драйверу.'
     }
-    if ($root.TrimEnd('\') -ne (Get-EasyCanonicalRoot)) {
-        Write-DiagWarn ("Сборка не в каноническом пути " + (Get-EasyCanonicalRoot) + ". Служба привязана к текущему пути.")
-    }
+
 
     # 3. файлы движка
     $missing = @(Test-EasyRuntime)
@@ -153,7 +156,10 @@ function Invoke-EasyDiagnostics {
         if ($svcState -eq 'NotInstalled') {
             Write-DiagWarn 'Драйвер WinDivert при этом может быть уже снят: процесс мёртв, интернет не затронут.'
         }
-        $ans = Read-Host '  Завершить осиротевшие процессы сейчас? (y/n)'
+        $ans = 'n'
+        if (-not $NoPrompt) {
+            $ans = Read-Host '  Завершить осиротевшие процессы сейчас? (y/n)'
+        }
         if ($ans -match '^(y|Y|д|Д)') {
             [void](Remove-EasyOrphanWinws2)
         } else {

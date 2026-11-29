@@ -53,6 +53,61 @@ function Set-EasyGameFilter {
     }
 }
 
+<#
+  Режим Game Filter, как у Flowseal: достаточно выбрать «TCP и UDP» —
+  порты по умолчанию 1024-65535, вводить ничего не нужно.
+
+  Режимы: off, all, tcp, udp. Свои диапазоны можно передать в -TcpPorts/-UdpPorts,
+  иначе берутся значения по умолчанию (или уже сохранённые).
+#>
+function Set-EasyGameFilterMode {
+    param(
+        [ValidateSet('off', 'all', 'tcp', 'udp')][string]$Mode,
+        [string]$TcpPorts = '',
+        [string]$UdpPorts = ''
+    )
+
+    $default = '1024-65535'
+    $s = Get-EasySettings
+
+    if ($Mode -eq 'off') {
+        $s['GameFilter'] = $false
+        Save-EasySettings $s
+        Write-EasyLog 'Game Filter выключен: игровые профили не создаются.' 'OK'
+        return
+    }
+
+    if ($TcpPorts -eq '') { $TcpPorts = [string]$s['GameFilterTCP'] }
+    if ($UdpPorts -eq '') { $UdpPorts = [string]$s['GameFilterUDP'] }
+    if ($TcpPorts -eq '') { $TcpPorts = $default }
+    if ($UdpPorts -eq '') { $UdpPorts = $default }
+
+    $s['GameFilter'] = $true
+    switch ($Mode) {
+        'all' { $s['GameFilterTCP'] = $TcpPorts; $s['GameFilterUDP'] = $UdpPorts }
+        'tcp' { $s['GameFilterTCP'] = $TcpPorts; $s['GameFilterUDP'] = '' }
+        'udp' { $s['GameFilterTCP'] = ''; $s['GameFilterUDP'] = $UdpPorts }
+    }
+    Save-EasySettings $s
+
+    $what = 'TCP и UDP'
+    if ($Mode -eq 'tcp') { $what = 'только TCP' }
+    if ($Mode -eq 'udp') { $what = 'только UDP' }
+    Write-EasyLog ('Game Filter включён (' + $what + '). TCP: "' + $s['GameFilterTCP'] + '", UDP: "' + $s['GameFilterUDP'] + '"') 'WARN'
+}
+
+<# Текущий режим Game Filter по сохранённым настройкам. #>
+function Get-EasyGameFilterMode {
+    $s = Get-EasySettings
+    if (-not [bool]$s['GameFilter']) { return 'off' }
+    $tcp = ([string]$s['GameFilterTCP']).Trim()
+    $udp = ([string]$s['GameFilterUDP']).Trim()
+    if ($tcp -ne '' -and $udp -ne '') { return 'all' }
+    if ($tcp -ne '') { return 'tcp' }
+    if ($udp -ne '') { return 'udp' }
+    return 'off'
+}
+
 <# Проверка правдоподобности скачанного списка. #>
 function Test-EasyListContent {
     param([string]$Path, [string]$Kind)
@@ -80,6 +135,11 @@ function Test-EasyListContent {
 
 <# Обновление списка ipset по кнопке, с подтверждением, бэкапом и отчётом. #>
 function Invoke-EasyListUpdate {
+    param(
+        # GUI: подтверждение уже получено в окне, Read-Host не нужен.
+        [switch]$Yes
+    )
+
     Write-EasyBanner 'ОБНОВЛЕНИЕ СПИСКОВ'
 
     $src = Get-EasyListSources
@@ -90,9 +150,11 @@ function Invoke-EasyListUpdate {
     }
 
     Write-EasyLog ("Источник: " + $url) 'INFO'
-    Write-EasyLog 'Сейчас будет одно сетевое обращение (только по вашему подтверждению).' 'WARN'
-    $ans = Read-Host 'Скачать и заменить lists\ipset-all.txt? (y/n)'
-    if ($ans -notmatch '^(y|Y|д|Д)') { Write-EasyLog 'Отменено.' 'INFO'; return }
+    if (-not $Yes) {
+        Write-EasyLog 'Сейчас будет одно сетевое обращение (только по вашему подтверждению).' 'WARN'
+        $ans = Read-Host 'Скачать и заменить lists\ipset-all.txt? (y/n)'
+        if ($ans -notmatch '^(y|Y|д|Д)') { Write-EasyLog 'Отменено.' 'INFO'; return }
+    }
 
     $target = Join-Path (Get-EasyRoot) 'lists\ipset-all.txt'
     $tmp = Join-Path $env:TEMP ('ipset-new-' + [guid]::NewGuid().ToString('N') + '.txt')

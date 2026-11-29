@@ -1,11 +1,15 @@
 ﻿<#
-  Update.ps1 - проверка наличия новой версии движка на GitHub.
-  Только по нажатию кнопки. Ничего не скачивает и не устанавливает.
+  Update.ps1 — проверка новой версии сборки Zapret2 Easy на GitHub.
+  Ничего не скачивает и не устанавливает: только сообщает и даёт ссылку.
 
-  Запрос идёт к официальному репозиторию bol-van/zapret2 (api.github.com).
-  Никакой телеметрии: это единственное сетевое обращение в сборке,
-  кроме явного обновления списков.
+  Репозиторий: https://github.com/Boltorev/zapret2-easy-discord-youtube
+  Никакой телеметрии: это одно сетевое обращение, кроме обновления списков.
 #>
+
+# Ссылка на наш репозиторий с релизами
+$script:EasyReleasesUrl  = 'https://github.com/Boltorev/zapret2-easy-discord-youtube/releases'
+$script:EasyReleasesApi  = 'https://api.github.com/repos/Boltorev/zapret2-easy-discord-youtube/releases/latest'
+$script:EasyReleasesPage = 'https://github.com/Boltorev/zapret2-easy-discord-youtube/releases/latest'
 
 function Get-EasyVersionInfo {
     $file = Join-Path (Get-EasyRoot) 'VERSION'
@@ -19,43 +23,80 @@ function Get-EasyVersionInfo {
     return $info
 }
 
+function Get-EasyReleasesPage { return $script:EasyReleasesPage }
+
+<# Сравнение версий вида 1.2.0 / 1.10.3: возвращает 1, 0 или -1. #>
+function Compare-EasyVersion {
+    param([string]$A, [string]$B)
+
+    $norm = { param($v) ($v.Trim().TrimStart('v', 'V') -split '[.\-+]') | Where-Object { $_ -ne '' } }
+    $pa = @(& $norm $A)
+    $pb = @(& $norm $B)
+    $n = [Math]::Max($pa.Count, $pb.Count)
+    for ($i = 0; $i -lt $n; $i++) {
+        $x = 0; $y = 0
+        if ($i -lt $pa.Count) { [void][int]::TryParse([string]$pa[$i], [ref]$x) }
+        if ($i -lt $pb.Count) { [void][int]::TryParse([string]$pb[$i], [ref]$y) }
+        if ($x -gt $y) { return 1 }
+        if ($x -lt $y) { return -1 }
+    }
+    return 0
+}
+
+<#
+  Проверяет последний релиз в нашем репозитории.
+  Возвращает объект: Ok, Current, Latest, HasUpdate, Url, Error.
+  Ошибка сети — не ошибка сборки: просто Ok = $false.
+#>
+function Test-EasyUpdate {
+    $v = Get-EasyVersionInfo
+    $result = [PSCustomObject]@{
+        Ok        = $false
+        Current   = [string]$v['easy']
+        Latest    = ''
+        HasUpdate = $false
+        Url       = $script:EasyReleasesPage
+        Error     = ''
+    }
+
+    try {
+        $headers = @{ 'User-Agent' = 'Zapret2-Easy'; 'Accept' = 'application/vnd.github+json' }
+        $resp = Invoke-WebRequest -Uri $script:EasyReleasesApi -UseBasicParsing -Headers $headers -TimeoutSec 12 -ErrorAction Stop
+        $j = $resp.Content | ConvertFrom-Json
+        $tag = [string]$j.tag_name
+        if (-not [string]::IsNullOrWhiteSpace($tag)) {
+            $result.Latest = $tag.TrimStart('v', 'V')
+            if (-not [string]::IsNullOrWhiteSpace([string]$j.html_url)) { $result.Url = [string]$j.html_url }
+            $result.HasUpdate = ((Compare-EasyVersion $result.Latest $result.Current) -gt 0)
+        }
+        $result.Ok = $true
+    } catch {
+        $result.Error = $_.Exception.Message
+    }
+    return $result
+}
+
+<# Консольная проверка (пункт меню). #>
 function Invoke-EasyUpdateCheck {
     Write-EasyBanner 'ПРОВЕРКА ОБНОВЛЕНИЙ'
 
     $v = Get-EasyVersionInfo
-    Write-EasyLog ("Версия сборки : " + $v['easy']) 'INFO'
-    Write-EasyLog ("Версия движка : zapret2 v" + $v['engine']) 'INFO'
-    Write-EasyLog 'Запрашиваю GitHub (api.github.com, официальный репозиторий bol-van/zapret2)...' 'INFO'
+    Write-EasyLog ('Установлено: Zapret2 Easy v' + $v['easy'] + ', движок zapret2 ' + $v['engine']) 'INFO'
 
-    $url = 'https://api.github.com/repos/bol-van/zapret2/releases/latest'
-    $tag = $null
-    try {
-        $headers = @{ 'User-Agent' = 'zapret2-easy' }
-        $resp = Invoke-WebRequest -Uri $url -UseBasicParsing -Headers $headers -TimeoutSec 15 -ErrorAction Stop
-        $j = $resp.Content | ConvertFrom-Json
-        $tag = [string]$j.tag_name
-    } catch {
-        Write-EasyLog ("Не удалось проверить: " + $_.Exception.Message) 'ERR'
-        Write-EasyLog 'Это не ошибка сборки. Проверьте интернет или повторите позже.' 'INFO'
-        return
+    $r = Test-EasyUpdate
+    if (-not $r.Ok) {
+        Write-EasyLog ('Не удалось проверить обновления: ' + $r.Error) 'ERR'
+        Write-EasyLog 'Это не ошибка сборки: проверьте интернет и повторите позже.' 'INFO'
+        return $r
     }
 
-    if ([string]::IsNullOrWhiteSpace($tag)) {
-        Write-EasyLog 'GitHub вернул пустой тег — проверить не удалось.' 'ERR'
-        return
-    }
-
-    Write-EasyLog ("Последний релиз движка: " + $tag) 'INFO'
-    $latest = $tag.TrimStart('v', 'V')
-
-    if ($latest -eq $v['engine']) {
-        Write-EasyLog 'У вас актуальная версия движка.' 'OK'
+    Write-EasyLog ('Последний релиз: v' + $r.Latest) 'INFO'
+    if ($r.HasUpdate) {
+        Write-EasyLog ('Доступно обновление: v' + $r.Latest) 'OK'
+        Write-EasyLog ('Скачать: ' + $r.Url) 'INFO'
     } else {
-        Write-EasyLog ("Доступна другая версия движка: " + $tag + " (у вас " + $v['engine'] + ")") 'WARN'
-        Write-EasyLog 'Скачивать и подменять движок автоматически сборка не будет: это ломает совместимость' 'WARN'
-        Write-EasyLog 'пресетов. Новая версия сборки готовится отдельно.' 'WARN'
-        Write-EasyLog 'Официальный релиз: https://github.com/bol-van/zapret2/releases' 'INFO'
+        Write-EasyLog 'У вас последняя версия.' 'OK'
     }
-
-    Write-EasyLog 'Сборка не является официальным проектом bol-van или Flowseal. См. THIRD_PARTY_NOTICES.md' 'INFO'
+    Write-EasyLog 'Все релизы: ' + $script:EasyReleasesUrl 'INFO'
+    return $r
 }

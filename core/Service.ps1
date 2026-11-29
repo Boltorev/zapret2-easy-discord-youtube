@@ -3,16 +3,15 @@
   Dot-source:  . "$PSScriptRoot\Common.ps1"; . "$PSScriptRoot\Preset.ps1"; . "$PSScriptRoot\Service.ps1"
 
   Имя службы: zapret2easy (не конфликтует с zapret/WinDivert от других сборок).
-  Канонический путь: C:\zapret2-easy — служба привязывается к пути в binPath.
+  Служба привязывается к тому пути, из которого её установили: путь может быть
+  любым, включая папки с пробелами и кириллицей.
 #>
 
 $script:EasyServiceName        = 'zapret2easy'
 $script:EasyServiceDisplayName = 'Zapret2 Easy DPI bypass'
 $script:EasyServiceDescription = 'Zapret2 Easy - DPI bypass for Windows. Independent build, not affiliated with bol-van or Flowseal.'
-$script:EasyCanonicalRoot      = 'C:\zapret2-easy'
 
 function Get-EasyServiceName { return $script:EasyServiceName }
-function Get-EasyCanonicalRoot { return $script:EasyCanonicalRoot }
 
 <# Обёртка над sc.exe с полным контролем строки аргументов. #>
 function Invoke-ScExe {
@@ -37,13 +36,50 @@ function Invoke-ScExe {
     return [PSCustomObject]@{ Code = $code; Out = $out; Err = $err }
 }
 
+<#
+  Строка запуска службы: путь к winws2.exe в кавычках + аргументы.
+  Аргументы с пробелами тоже в кавычках (пути к lists/lua/fake).
+
+  Почему это отдельная функция: раньше binPath собирался как
+  '"' + exe + '"' + аргументы, а потом целиком ещё раз оборачивался в кавычки.
+  Пока папка была без пробелов, sc.exe это проглатывал.
+  Если в пути есть пробел — «Мой запрет», «Desktop\Test Zapret», имя
+  пользователя с пробелом, OneDrive — sc.exe возвращал код 1639
+  («недопустимые параметры командной строки») и служба не создавалась.
+#>
+function ConvertTo-EasyServiceBinPath {
+    param([Parameter(Mandatory = $true)][string[]]$Arguments)
+
+    $exe = Get-Winws2Path
+    $q = [char]34
+    $parts = New-Object System.Collections.Generic.List[string]
+    $parts.Add($q + $exe + $q)
+    foreach ($a in $Arguments) {
+        if ($a -match '\s') { $parts.Add($q + $a + $q) } else { $parts.Add($a) }
+    }
+    return ($parts -join ' ')
+}
+
 <# Состояние службы: NotInstalled / Stopped / Running / Unknown #>
 function Get-EasyServiceState {
     $r = Invoke-ScExe ("query " + $script:EasyServiceName)
     if ($r.Out -match '1060' -or $r.Err -match '1060') { return 'NotInstalled' }
-    if ($r.Code -ne 0) { return 'Unknown' }
-    if ($r.Out -match 'RUNNING') { return 'Running' }
-    if ($r.Out -match 'STOPPED' -or $r.Out -match 'STOP_PENDING') { return 'Stopped' }
+    if ($r.Code -eq 0) {
+        if ($r.Out -match 'RUNNING') { return 'Running' }
+        if ($r.Out -match 'STOPPED' -or $r.Out -match 'STOP_PENDING') { return 'Stopped' }
+    }
+    # sc не дал ответа (локализация, длинный путь, ошибка) — спрашиваем WMI
+    try {
+        $obj = Get-CimInstance Win32_Service -Filter ("Name='" + $script:EasyServiceName + "'") -ErrorAction Stop
+        if (-not $obj) { return 'NotInstalled' }
+        switch ([string]$obj.State) {
+            'Running'      { return 'Running' }
+            'Stopped'      { return 'Stopped' }
+            'Start Pending' { return 'Stopped' }
+            'Stop Pending'  { return 'Stopped' }
+        }
+        return 'Unknown'
+    } catch { }
     return 'Unknown'
 }
 
@@ -57,52 +93,64 @@ function Get-EasyServiceStateText {
     }
 }
 
-<# Путь из binPath службы — чтобы поймать перенос папки. #>
+<#
+  Путь из binPath службы — чтобы поймать перенос папки.
+
+  Источники по порядку:
+    1) реестр HKLM\SYSTEM\CurrentControlSet\Services\<имя>\ImagePath — работает
+       всегда, в том числе для длинных строк и локализованной Windows;
+    2) sc qc — на русской Windows имя поля другое, к тому же для очень длинного
+       binPath (наш случай: ~5 КБ аргументов) sc возвращает 1734 «array bounds
+       are invalid», поэтому это только запасной вариант;
+    3) WMI Win32_Service.PathName.
+#>
 function Get-EasyServiceBinaryPath {
-    $r = Invoke-ScExe ("qc " + $script:EasyServiceName)
-    if ($r.Code -ne 0) { return $null }
-    $m = [regex]::Match($r.Out, 'BINARY_PATH_NAME\s*:\s*(.+)')
-    if ($m.Success) { return $m.Groups[1].Value.Trim() }
+    $svc = $script:EasyServiceName
+
+    try {
+        $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\' + $svc
+        $val = (Get-ItemProperty -LiteralPath $key -Name 'ImagePath' -ErrorAction Stop).ImagePath
+        if ($val) { return ([string]$val).Trim() }
+    } catch { }
+
+    $r = Invoke-ScExe ("qc " + $svc)
+    if ($r.Code -eq 0) {
+        foreach ($line in ($r.Out -split "`r?`n")) {
+            if ($line -match 'winws2\.exe') {
+                $idx = $line.IndexOf(':')
+                if ($idx -ge 0) { return $line.Substring($idx + 1).Trim() }
+            }
+        }
+    }
+
+    try {
+        $obj = Get-CimInstance Win32_Service -Filter ("Name='" + $svc + "'") -ErrorAction Stop
+        if ($obj -and $obj.PathName) { return ([string]$obj.PathName).Trim() }
+    } catch { }
     return $null
 }
 
-<# Предлагает перенести сборку в канонический путь. Возвращает $true если путь канонический. #>
-function Test-EasyCanonicalPath {
-    param([switch]$OfferMove)
-
-    $root = Get-EasyRoot
-    if ($root.TrimEnd('\') -eq $script:EasyCanonicalRoot.TrimEnd('\')) { return $true }
-
-    Write-EasyLog "Сборка запущена не из канонического пути: $root" 'WARN'
-    Write-EasyLog "Канонический путь: $($script:EasyCanonicalRoot)" 'WARN'
-    Write-EasyLog 'Служба Windows привязывается к пути в binPath: если папку потом перенести или' 'WARN'
-    Write-EasyLog 'переименовать, служба перестанет запускаться.' 'WARN'
-
-    if (-not $OfferMove) { return $false }
-
-    Write-Host ''
-    Write-Host ("Перенести сборку в " + $script:EasyCanonicalRoot + " сейчас?") -ForegroundColor Yellow
-    Write-Host '  Рекомендуется: путь без кириллицы, пробелов и синхронизации OneDrive.'
-    $ans = Read-Host '  Переносить? (y/n)'
-    if ($ans -notmatch '^(y|Y|д|Д)') { return $false }
-
-    if (Test-Path -LiteralPath $script:EasyCanonicalRoot) {
-        Write-EasyLog ("Папка уже существует: " + $script:EasyCanonicalRoot + " — перенос отменён, чтобы не затереть данные.") 'ERR'
-        return $false
+<# Путь к exe из строки binPath (с кавычками или без). #>
+function Get-EasyExeFromBinaryPath {
+    param([string]$BinaryPath)
+    if (-not $BinaryPath) { return '' }
+    $bp = $BinaryPath.Trim()
+    if ($bp.StartsWith('"')) {
+        $end = $bp.IndexOf('"', 1)
+        if ($end -gt 1) { return $bp.Substring(1, $end - 1) }
     }
+    $sp = $bp.IndexOf(' ')
+    if ($sp -gt 0) { return $bp.Substring(0, $sp) }
+    return $bp
+}
 
-    Write-EasyLog ("Копирую сборку в " + $script:EasyCanonicalRoot + " ...") 'INFO'
-    $rc = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\robocopy.exe') `
-        -ArgumentList @("`"$root`"", "`"$($script:EasyCanonicalRoot)`"", '/E', '/NFL', '/NDL', '/NJH', '/NJS', '/NP') `
-        -Wait -PassThru -NoNewWindow
-    if ($rc.ExitCode -ge 8) {
-        Write-EasyLog ("robocopy вернул код " + $rc.ExitCode + " — перенос не удался.") 'ERR'
-        return $false
-    }
-
-    Write-EasyLog ("Сборка скопирована в " + $script:EasyCanonicalRoot) 'OK'
-    Write-EasyLog 'Теперь запустите service.bat ИЗ НОВОЙ ПАПКИ и установите службу оттуда.' 'WARN'
-    return $false
+<# Служба есть, но её exe по указанному пути отсутствует (папку перенесли/удалили). #>
+function Test-EasyServiceImageMissing {
+    $bp = Get-EasyServiceBinaryPath
+    if (-not $bp) { return $false }
+    $exe = Get-EasyExeFromBinaryPath $bp
+    if ($exe -eq '') { return $false }
+    return (-not (Test-Path -LiteralPath $exe))
 }
 
 <# Установка службы с указанным пресетом. #>
@@ -122,8 +170,11 @@ function Install-EasyService {
     $svc = $script:EasyServiceName
     $q = [char]34
 
-    # binPath: путь к exe в кавычках + аргументы; вся строка тоже в кавычках
-    $binPath = $q + $exe + $q + ' ' + ($p.Args -join ' ')
+    # Строка запуска: путь к exe и аргументы с пробелами — каждый в кавычках.
+    # Внутрь sc.exe строка уходит ОДИН раз и без внешних кавычек: повторное
+    # оборачивание ломало create при пробелах в пути (код 1639).
+    $binPath = ConvertTo-EasyServiceBinPath -Arguments $p.Args
+
     $state = Get-EasyServiceState
     if ($state -ne 'NotInstalled') {
         Write-EasyLog "Служба $svc уже существует — переустанавливаю." 'WARN'
@@ -134,14 +185,47 @@ function Install-EasyService {
     }
 
     Write-EasyLog ("Устанавливаю службу $svc с пресетом '$Preset'") 'INFO'
-    $createArgs = 'create ' + $svc + ' binPath= ' + $q + $binPath + $q +
-                  ' DisplayName= ' + $q + $script:EasyServiceDisplayName + $q +
-                  ' start= auto'
-    $r = Invoke-ScExe $createArgs
-    if ($r.Code -ne 0) {
-        throw ("sc create не удался (код " + $r.Code + "): " + ($r.Out + ' ' + $r.Err).Trim())
+    $created = $false
+    $createError = ''
+
+    # Основной путь: New-Service принимает строку как есть и корректно
+    # сохраняет кавычки — работает с пробелами и кириллицей в пути.
+    try {
+        New-Service -Name $svc -BinaryPathName $binPath `
+            -DisplayName $script:EasyServiceDisplayName -StartupType Automatic -ErrorAction Stop | Out-Null
+        $created = $true
+        Write-EasyLog 'Служба создана (New-Service).' 'DBG'
+    } catch {
+        $createError = $_.Exception.Message
+        Write-EasyLog ("New-Service не сработал: " + $createError + ". Пробую sc.exe.") 'WARN'
     }
+
+    if (-not $created) {
+        # Запасной путь: sc.exe с экранированными кавычками (\" внутри значения).
+        $escaped = $binPath.Replace([string]$q, '\' + $q)
+        $createArgs = 'create ' + $svc + ' binPath= ' + $q + $escaped + $q +
+                      ' DisplayName= ' + $q + $script:EasyServiceDisplayName + $q +
+                      ' start= auto'
+        $r = Invoke-ScExe $createArgs
+        if ($r.Code -ne 0) {
+            $scText = ($r.Out + ' ' + $r.Err).Trim()
+            $hint = ''
+            if ($r.Code -eq 1639) {
+                $hint = " Код 1639 — не разобрана строка запуска. Путь сборки: $($binPath)"
+            }
+            throw ("Не удалось создать службу (sc.exe, код " + $r.Code + "): " + $scText + $hint)
+        }
+        $created = $true
+        Write-EasyLog 'Служба создана (sc.exe).' 'DBG'
+    }
+
     [void](Invoke-ScExe ('description ' + $svc + ' ' + $q + $script:EasyServiceDescription + $q))
+
+    # Проверяем, что Windows сохранила именно наш путь (а не обрезала по пробелу).
+    $savedPath = Get-EasyServiceBinaryPath
+    if ($savedPath -and $savedPath -notlike ('*' + $exe + '*')) {
+        Write-EasyLog ('ВНИМАНИЕ: в службе сохранён другой путь: ' + $savedPath) 'ERR'
+    }
 
     # запоминаем пресет, чтобы показывать в статусе
     $s = Get-EasySettings
@@ -164,6 +248,37 @@ function Install-EasyService {
     }
     Write-EasyLog ('Вывод sc: ' + ($st.Out + ' ' + $st.Err).Trim()) 'ERR'
     return $false
+}
+
+<# Остановка службы без удаления (служба остаётся установленной). #>
+function Stop-EasyService {
+    Assert-EasyAdmin
+    $svc = $script:EasyServiceName
+    $state = Get-EasyServiceState
+    if ($state -eq 'NotInstalled') {
+        Write-EasyLog "Служба $svc не установлена — останавливать нечего." 'INFO'
+        return $false
+    }
+    if ($state -ne 'Running') {
+        Write-EasyLog "Служба $svc уже остановлена." 'INFO'
+        return $true
+    }
+
+    Write-EasyLog "Останавливаю службу $svc" 'INFO'
+    [void](Invoke-ScExe ("stop " + $svc))
+    for ($i = 0; $i -lt 20; $i++) {
+        Start-Sleep -Milliseconds 500
+        if ((Get-EasyServiceState) -ne 'Running') { break }
+    }
+    # процесс мог пережить остановку службы
+    [void](Stop-EasyWinws2)
+
+    if ((Get-EasyServiceState) -eq 'Running') {
+        Write-EasyLog 'Служба всё ещё в состоянии RUNNING.' 'ERR'
+        return $false
+    }
+    Write-EasyLog 'Служба остановлена.' 'OK'
+    return $true
 }
 
 <# Удаление службы. Драйвер WinDivert — по флагу (он разделяемый с другими инструментами). #>

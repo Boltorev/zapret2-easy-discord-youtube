@@ -110,21 +110,16 @@ while ($running) {
     Write-Host '  10. Обновить списки'
     Write-Host '  11. Проверить обновления'
     Write-Host '  12. Выход'
+    Write-Host '  13. Графический интерфейс (окно)'
     Write-Host ''
 
-    $choice = Read-Host '  Выберите пункт (1-12)'
+    $choice = Read-Host '  Выберите пункт (1-13)'
 
     switch ($choice) {
 
         '1' {
             Write-EasyBanner 'УСТАНОВКА'
-            $null = Test-EasyCanonicalPath -OfferMove
-            if ((Get-EasyRoot).TrimEnd('\') -ne (Get-EasyCanonicalRoot).TrimEnd('\')) {
-                Write-Host ''
-                Write-Host '  Установка из текущей папки возможна, но служба привяжется к этому пути.' -ForegroundColor Yellow
-                $cont = Read-Host '  Продолжить установку из текущей папки? (y/n)'
-                if ($cont -notmatch '^(y|Y|д|Д)') { continue }
-            }
+            Write-EasyLog ('Служба будет привязана к этой папке: ' + (Get-EasyRoot)) 'INFO'
 
             $s = Get-EasySettings
             $preset = Select-EasyPreset -Current $s['Preset']
@@ -240,6 +235,25 @@ while ($running) {
         '11' { Invoke-EasyUpdateCheck; Read-Host 'Нажмите Enter' }
 
         '12' { $running = $false }
+
+        '13' {
+            $gui = Join-Path $PSScriptRoot 'Gui.ps1'
+            if (-not (Test-Path -LiteralPath $gui)) {
+                Write-EasyLog 'Не найден core\Gui.ps1 — графический интерфейс недоступен.' 'ERR'
+                Read-Host 'Нажмите Enter'
+                continue
+            }
+            Write-EasyLog 'Открываю графический интерфейс в отдельном окне.' 'INFO'
+            try {
+                Start-Process -FilePath 'powershell.exe' -ArgumentList @(
+                    '-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-File', ('"' + $gui + '"')
+                ) | Out-Null
+                $running = $false
+            } catch {
+                Write-EasyLog ('Не удалось открыть окно: ' + $_.Exception.Message) 'ERR'
+                Read-Host 'Нажмите Enter'
+            }
+        }
 
         default {
             Write-Host '  Нет такого пункта.' -ForegroundColor Yellow

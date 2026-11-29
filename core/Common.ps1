@@ -52,6 +52,12 @@ function Write-EasyLog {
 
     try { Add-Content -LiteralPath $script:LogFile -Value $line -Encoding UTF8 } catch { }
 
+    # GUI подписывается на лог: если приёмник задан — отдаём строку и ему.
+    # Консоль при этом остаётся рабочей (service.bat).
+    if ($script:EasyLogSink) {
+        try { & $script:EasyLogSink $line $Level } catch { }
+    }
+
     $color = switch ($Level) {
         'OK'   { 'Green' }
         'WARN' { 'Yellow' }
@@ -90,21 +96,19 @@ function Assert-EasyAdmin {
 
 <#
   Проверка пути установки. Возвращает массив проблем (пустой = всё хорошо).
-  Проблемы: не-ASCII (кириллица), пробелы, слишком длинный путь.
+
+  Пробелы и кириллица в пути больше НЕ мешают установке службы: строка запуска
+  собирается с кавычками (см. ConvertTo-EasyServiceBinPath в Service.ps1).
+  Оставляем только предупреждения, которые действительно могут влиять:
+  длина пути и синхронизация (OneDrive проверяется в диагностике).
 #>
 function Test-EasyPath {
     param([string]$Path = $script:EasyRoot)
 
     $issues = New-Object System.Collections.ArrayList
 
-    if ($Path -match '[^\x20-\x7E]') {
-        [void]$issues.Add('путь содержит не-ASCII символы (кириллица). WinDivert и cygwin это переживают не всегда.')
-    }
-    if ($Path -match '\s') {
-        [void]$issues.Add('путь содержит пробелы. Кавычки в аргументах службы Windows могут сломаться.')
-    }
     if ($Path.Length -gt 120) {
-        [void]$issues.Add("путь слишком длинный ($($Path.Length) символов).")
+        [void]$issues.Add("путь слишком длинный ($($Path.Length) символов) — часть файлов может не открыться.")
     }
     return $issues.ToArray()
 }

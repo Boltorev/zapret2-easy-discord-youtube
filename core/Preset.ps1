@@ -92,11 +92,46 @@ function Expand-EasyPlaceholders {
             $x = $x.Replace('{GAMEFILTERUDP}', [string]$Settings['GameFilterUDP'])
             if ($x -match '^(--wf-udp-(in|out)|--filter-udp)=(.*)$') { $x = "$($Matches[1])=$(Optimize-PortList $Matches[3])" }
         }
-        # пустой список портов -> опцию выкидываем
-        if ($x -match '^(--wf-tcp-(in|out)|--wf-udp-(in|out))=$') { continue }
+        # пустой список портов (Game Filter выключен) -> опцию выкидываем целиком,
+        # иначе в winws2 уйдёт --filter-tcp= без значения
+        if ($x -match '^(--wf-tcp-(in|out)|--wf-udp-(in|out)|--filter-tcp|--filter-udp)=$') { continue }
         $out.Add($x)
     }
     return $out.ToArray()
+}
+
+<#
+  Разбирает строку аргументов на токены с учётом кавычек.
+  Кавычки убираются, содержимое в кавычках (вместе с пробелами) остаётся
+  одним токеном: --name="Domain Quic" -> --name=Domain Quic
+#>
+function Split-EasyArgs {
+    param([string]$Line)
+
+    $tokens = New-Object System.Collections.Generic.List[string]
+    $cur = New-Object System.Text.StringBuilder
+    $inQuotes = $false
+    $has = $false
+
+    foreach ($ch in $Line.ToCharArray()) {
+        if ($ch -eq '"') {
+            $inQuotes = -not $inQuotes
+            $has = $true
+            continue
+        }
+        if (-not $inQuotes -and [char]::IsWhiteSpace($ch)) {
+            if ($has) {
+                $tokens.Add($cur.ToString())
+                [void]$cur.Clear()
+                $has = $false
+            }
+            continue
+        }
+        [void]$cur.Append($ch)
+        $has = $true
+    }
+    if ($has) { $tokens.Add($cur.ToString()) }
+    return $tokens.ToArray()
 }
 
 <#
@@ -136,12 +171,11 @@ function Read-EasyPreset {
             continue
         }
         if ($section -eq 'args') {
-            foreach ($t0 in ($line -split '\s+')) {
-                if ($t0 -eq '') { continue }
-                $t = $t0.Replace('{ROOT}', $root)
-                if ($t.Length -ge 2 -and $t.StartsWith('"') -and $t.EndsWith('"')) { $t = $t.Substring(1, $t.Length - 2) }
-                $current.Add($t)
-            }
+            # Разбор с учётом кавычек: аргумент с пробелами внутри кавычек
+            # остаётся одним токеном ("C:\Мой запрет\lists\x.txt",
+            # --name="Domain Quic"). Кавычки снимаются, пробелы сохраняются.
+            $expanded = $line.Replace('{ROOT}', $root)
+            foreach ($tok in (Split-EasyArgs $expanded)) { $current.Add($tok) }
             continue
         }
         throw "${file}:${lineNo}: аргументы вне секции [args]"
@@ -337,13 +371,7 @@ function Invoke-Winws2 {
     return [PSCustomObject]@{ ExitCode = $code; StdOut = $stdout; StdErr = $stderr; TimedOut = (-not $finished) }
 }
 
-function ConvertTo-EasyServiceBinPath {
-    param([Parameter(Mandatory = $true)][string[]]$Arguments)
-    $exe = Get-Winws2Path
-    $parts = @('"' + $exe + '"')
-    foreach ($a in $Arguments) { if ($a -match '\s') { $parts += '"' + $a + '"' } else { $parts += $a } }
-    return ($parts -join ' ')
-}
+function ConvertTo-EasyServiceBinPathRemoved { }
 
 <#
   Список пресетов с названиями для меню.
@@ -355,12 +383,25 @@ function Get-EasyPresetChoices {
     foreach ($n in @(Get-EasyPresetNames)) {
         $title = ''
         $desc  = ''
+        $slow  = $false
         try {
             $p = Read-EasyPreset $n
             if ($p.Meta.ContainsKey('title')) { $title = [string]$p.Meta['title'] }
             if ($p.Meta.ContainsKey('desc'))  { $desc  = [string]$p.Meta['desc'] }
+            # slow = 1: рабочий, но медленный вариант — в ротации он последний
+            if ($p.Meta.ContainsKey('slow') -and ([string]$p.Meta['slow']).Trim() -eq '1') { $slow = $true }
         } catch { }
-        $list.Add([PSCustomObject]@{ Name = $n; Title = $title; Desc = $desc })
+        $list.Add([PSCustomObject]@{ Name = $n; Title = $title; Desc = $desc; Slow = $slow })
     }
-    return $list
+    # медленные варианты всегда в конце списка
+    $sorted = @($list | Sort-Object @{ Expression = { $_.Slow }; Ascending = $true }, @{ Expression = { $_.Name }; Ascending = $true })
+    $out = New-Object System.Collections.Generic.List[object]
+    foreach ($item in $sorted) { $out.Add($item) }
+    return $out
+}
+
+<# Пресеты от быстрых к медленным: для ротации и авто-выбора. #>
+function Get-EasyPresetOrder {
+    $all = @(Get-EasyPresetChoices)
+    return @(@($all | Where-Object { -not $_.Slow } | ForEach-Object { $_.Name }) + @($all | Where-Object { $_.Slow } | ForEach-Object { $_.Name }))
 }
