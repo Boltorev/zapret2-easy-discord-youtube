@@ -20,14 +20,3 @@ desktop.ini
 easy.settings.json
 *.tmp
 *.bak
-
-# macOS port build artifacts
-macos/target/
-macos/runtime/
-macos/dist/
-macos/tgws/.build-venv-*/
-macos/tgws/.pyinstaller-*/
-macos/tgws/.spec-*/
-macos/tgws/dist-*/
-__pycache__/
-*.pyc

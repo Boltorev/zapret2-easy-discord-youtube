@@ -1,17 +1,5 @@
 # Что нового
 
-## macOS-порт и свой TG WS Proxy
-
-- Добавлен исходник macOS-порта (`macos/`) с тем же телефонным интерфейсом
-  (Rust/egui + `dpi-core`, TUN через `hev-socks5-tunnel`, пресеты Zapret2 Easy).
-- Добавлен собственный headless Telegram WS-прокси `ZapretTgWsProxy`
-  (`macos/tgws/`): собственная сборка из исходников на PyInstaller, без
-  готового бинарника Flowseal, без трея и автообновления. Ядро моста основано
-  на MIT-исходниках Flowseal/tg-ws-proxy (см. `macos/tgws/README.md`).
-- Добавлен workflow `.github/workflows/macos.yml`: нативные сборки `arm64` и
-  `x86_64` (Rust-приложение и `ZapretTgWsProxy`), упаковка универсального
-  `Zapret2 Easy.app` и загрузка архива.
-
 ## 1.6.0 — списки прямо в таблице, скрытый PowerShell, исправления
 
 **GUI, списки.** Ввод доменов и IP перенесён прямо в списки: «Мой список» теперь
