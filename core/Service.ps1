@@ -179,52 +179,74 @@ function Install-EasyService {
     if ($state -ne 'NotInstalled') {
         Write-EasyLog "Служба $svc уже существует — переустанавливаю." 'WARN'
         [void](Invoke-ScExe ("stop " + $svc))
-        Start-Sleep -Milliseconds 1200
+        for ($i = 0; $i -lt 20; $i++) {
+            Start-Sleep -Milliseconds 300
+            if ((Get-EasyServiceState) -ne 'Running') { break }
+        }
+        [void](Stop-EasyWinws2)
         [void](Invoke-ScExe ("delete " + $svc))
-        Start-Sleep -Milliseconds 800
+        for ($i = 0; $i -lt 20; $i++) {
+            Start-Sleep -Milliseconds 300
+            if ((Get-EasyServiceState) -eq 'NotInstalled') { break }
+        }
     }
 
     Write-EasyLog ("Устанавливаю службу $svc с пресетом '$Preset'") 'INFO'
     $created = $false
     $createError = ''
 
-    # Основной путь: New-Service принимает строку как есть и корректно
-    # сохраняет кавычки — работает с пробелами и кириллицей в пути.
-    try {
-        New-Service -Name $svc -BinaryPathName $binPath `
-            -DisplayName $script:EasyServiceDisplayName -StartupType Automatic -ErrorAction Stop | Out-Null
+    # Основной путь: sc.exe с экранированными кавычками (\" внутри значения).
+    # New-Service в PowerShell 5.1 снимает внутренние кавычки у аргументов:
+    # при пути с пробелами ("Windows - GUI") аргументы вида
+    # `--blob=...@C:\...\Windows - GUI\fake\x.bin` превращаются в мусор,
+    # и winws2 падает сразу после старта службы (1067). Поэтому создаём
+    # службу через sc.exe и затем проверяем сохранённую строку запуска.
+    $escaped = $binPath.Replace([string]$q, '\' + $q)
+    $createArgs = 'create ' + $svc + ' binPath= ' + $q + $escaped + $q +
+                  ' DisplayName= ' + $q + $script:EasyServiceDisplayName + $q +
+                  ' start= auto'
+    $r = Invoke-ScExe $createArgs
+    if ($r.Code -eq 0) {
         $created = $true
-        Write-EasyLog 'Служба создана (New-Service).' 'DBG'
-    } catch {
-        $createError = $_.Exception.Message
-        Write-EasyLog ("New-Service не сработал: " + $createError + ". Пробую sc.exe.") 'WARN'
-    }
-
-    if (-not $created) {
-        # Запасной путь: sc.exe с экранированными кавычками (\" внутри значения).
-        $escaped = $binPath.Replace([string]$q, '\' + $q)
-        $createArgs = 'create ' + $svc + ' binPath= ' + $q + $escaped + $q +
-                      ' DisplayName= ' + $q + $script:EasyServiceDisplayName + $q +
-                      ' start= auto'
-        $r = Invoke-ScExe $createArgs
-        if ($r.Code -ne 0) {
-            $scText = ($r.Out + ' ' + $r.Err).Trim()
+        Write-EasyLog 'Служба создана (sc.exe).' 'DBG'
+    } else {
+        $createError = ($r.Out + ' ' + $r.Err).Trim()
+        Write-EasyLog ("sc.exe create не сработал: " + $createError + ". Пробую New-Service.") 'WARN'
+        try {
+            New-Service -Name $svc -BinaryPathName $binPath `
+                -DisplayName $script:EasyServiceDisplayName -StartupType Automatic -ErrorAction Stop | Out-Null
+            $created = $true
+            Write-EasyLog 'Служба создана (New-Service).' 'DBG'
+        } catch {
+            $msg = $_.Exception.Message
             $hint = ''
             if ($r.Code -eq 1639) {
                 $hint = " Код 1639 — не разобрана строка запуска. Путь сборки: $($binPath)"
             }
-            throw ("Не удалось создать службу (sc.exe, код " + $r.Code + "): " + $scText + $hint)
+            throw ("Не удалось создать службу (sc.exe, код " + $r.Code + "): " + $createError + $hint + "; New-Service: " + $msg)
         }
-        $created = $true
-        Write-EasyLog 'Служба создана (sc.exe).' 'DBG'
     }
 
     [void](Invoke-ScExe ('description ' + $svc + ' ' + $q + $script:EasyServiceDescription + $q))
 
-    # Проверяем, что Windows сохранила именно наш путь (а не обрезала по пробелу).
+    # Проверяем, что Windows сохранила именно наш путь и кавычки аргументов
+    # (а не обрезала по пробелу). Если SCM/New-Service переписал строку —
+    # синхронизируем ImagePath в реестре: служба ещё не запущена, это безопасно.
     $savedPath = Get-EasyServiceBinaryPath
-    if ($savedPath -and $savedPath -notlike ('*' + $exe + '*')) {
+    if ($savedPath -and $savedPath -ne $binPath) {
+        Write-EasyLog 'Строка запуска службы отличается от ожидаемой — исправляю ImagePath в реестре.' 'WARN'
+        try {
+            $svcKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\' + $svc
+            Set-ItemProperty -LiteralPath $svcKey -Name 'ImagePath' -Value $binPath -Type ExpandString -ErrorAction Stop
+            $savedPath = Get-EasyServiceBinaryPath
+        } catch {
+            Write-EasyLog ('Не удалось исправить ImagePath: ' + $_.Exception.Message) 'ERR'
+        }
+    }
+    if (-not $savedPath -or $savedPath -notlike ('*' + $exe + '*')) {
         Write-EasyLog ('ВНИМАНИЕ: в службе сохранён другой путь: ' + $savedPath) 'ERR'
+    } elseif ($savedPath -ne $binPath) {
+        Write-EasyLog ('ВНИМАНИЕ: строка запуска службы всё ещё отличается. Сохранено: ' + $savedPath) 'ERR'
     }
 
     # запоминаем пресет, чтобы показывать в статусе

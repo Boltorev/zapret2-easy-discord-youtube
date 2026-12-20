@@ -389,6 +389,7 @@ function New-UiButton {
 function Set-UiButtonEnabled {
     param($Button, [bool]$Enabled)
     $Button.Tag.Enabled = $Enabled
+    try { $Button.Enabled = $Enabled } catch { }
     $Button.Cursor = if ($Enabled) { [System.Windows.Forms.Cursors]::Hand } else { [System.Windows.Forms.Cursors]::Default }
     $Button.Invalidate()
 }
@@ -828,6 +829,7 @@ function Invoke-UiApplyPreset {
         try { [void](Install-EasyService -Preset $Name) }
         catch { Write-EasyLog ('Установка не удалась: ' + $_.Exception.Message) 'ERR' }
     }
+    try { Refresh-UiPresets } catch { }
     Update-UiStatus
 }
 
@@ -900,6 +902,23 @@ function Start-UiPresetTestAll {
 # ---------------------------------------------------------------------------
 function Get-UiListPath { param([string]$File) return (Join-Path (Join-Path (Get-EasyRoot) 'lists') $File) }
 
+function Read-UiListData {
+    param([string]$File)
+    $path = Get-UiListPath $File
+    $comments = New-Object System.Collections.Generic.List[string]
+    $values   = New-Object System.Collections.Generic.List[string]
+    if (Test-Path -LiteralPath $path) {
+        foreach ($line in [IO.File]::ReadAllLines($path, [Text.Encoding]::UTF8)) {
+            $raw = $line.TrimEnd()
+            $v = $raw.Trim()
+            if ($v -eq '') { continue }
+            if ($v.StartsWith('#')) { $comments.Add($raw); continue }
+            $values.Add($v)
+        }
+    }
+    return [PSCustomObject]@{ Comments = $comments; Values = $values }
+}
+
 function Read-UiListText {
     param([string]$File)
     $path = Get-UiListPath $File
@@ -932,135 +951,147 @@ function Measure-UiList {
     return [PSCustomObject]@{ Count = $lines.Count; Bad = $bad }
 }
 
-<# Диалог: домены, которые уже есть в базовых списках сборки. #>
-function Show-UiBaseDomains {
-    param([string]$TargetFile)
+<# Редактируемая таблица-список: значения вводятся и правятся прямо в строках. #>
+function New-UiListGrid {
+    param($Parent, [int]$X, [int]$Y, [int]$W, [int]$H, [string]$Title = 'Значение')
 
-    $listsDir = Join-Path (Get-EasyRoot) 'lists'
-    $domains = New-Object System.Collections.Generic.List[string]
+    $g = New-Object System.Windows.Forms.DataGridView
+    $g.Location = New-Object System.Drawing.Point($X, $Y)
+    $g.Size = New-Object System.Drawing.Size($W, $H)
+    $g.BackgroundColor = C $script:T.Side
+    $g.GridColor = C $script:T.Border
+    $g.BorderStyle = 'None'
+    $g.EnableHeadersVisualStyles = $false
+    $g.ColumnHeadersVisible = $true
+    $g.ColumnHeadersHeight = 24
+    $g.ColumnHeadersBorderStyle = [System.Windows.Forms.DataGridViewHeaderBorderStyle]::None
+    $g.ColumnHeadersDefaultCellStyle.BackColor = C $script:T.Card2
+    $g.ColumnHeadersDefaultCellStyle.ForeColor = C $script:T.Dim
+    $g.ColumnHeadersDefaultCellStyle.SelectionBackColor = C $script:T.Card2
+    $g.ColumnHeadersDefaultCellStyle.SelectionForeColor = C $script:T.Dim
+    $g.ColumnHeadersDefaultCellStyle.Font = $script:FontSmall
+    $g.ColumnHeadersDefaultCellStyle.Padding = New-Object System.Windows.Forms.Padding(8, 0, 4, 0)
+    $g.RowHeadersVisible = $false
+    $g.AllowUserToAddRows = $true
+    $g.AllowUserToDeleteRows = $true
+    $g.AllowUserToResizeRows = $false
+    $g.AllowUserToResizeColumns = $false
+    $g.AllowUserToOrderColumns = $false
+    $g.MultiSelect = $true
+    $g.SelectionMode = [System.Windows.Forms.DataGridViewSelectionMode]::FullRowSelect
+    $g.AutoSizeColumnsMode = [System.Windows.Forms.DataGridViewAutoSizeColumnsMode]::Fill
+    $g.EditMode = [System.Windows.Forms.DataGridViewEditMode]::EditOnKeystrokeOrF2
+    $g.RowTemplate.Height = 26
+    $g.ColumnHeadersHeightSizeMode = [System.Windows.Forms.DataGridViewColumnHeadersHeightSizeMode]::DisableResizing
+
+    $col = New-Object System.Windows.Forms.DataGridViewTextBoxColumn
+    $col.HeaderText = $Title
+    $col.AutoSizeMode = [System.Windows.Forms.DataGridViewAutoSizeColumnMode]::Fill
+    $col.SortMode = [System.Windows.Forms.DataGridViewColumnSortMode]::NotSortable
+    $col.Resizable = [System.Windows.Forms.DataGridViewTriState]::False
+    $col.DefaultCellStyle.Padding = New-Object System.Windows.Forms.Padding(8, 0, 4, 0)
+    [void]$g.Columns.Add($col)
+
+    $g.DefaultCellStyle.BackColor = C $script:T.Side
+    $g.DefaultCellStyle.ForeColor = C $script:T.Text
+    $g.DefaultCellStyle.Font = $script:FontBase
+    $g.DefaultCellStyle.SelectionBackColor = C $script:T.CardHot
+    $g.DefaultCellStyle.SelectionForeColor = C $script:T.Text
+    $g.AlternatingRowsDefaultCellStyle.BackColor = C $script:T.Side
+    $g.AlternatingRowsDefaultCellStyle.ForeColor = C $script:T.Text
+    $g.AlternatingRowsDefaultCellStyle.SelectionBackColor = C $script:T.CardHot
+    $g.AlternatingRowsDefaultCellStyle.SelectionForeColor = C $script:T.Text
+
+    [void]$Parent.Controls.Add($g)
+    return $g
+}
+
+function Get-UiGridValues {
+    param($Grid)
+    if (-not $Grid) { return @() }
+    try { [void]$Grid.EndEdit() } catch { }
+    $out = New-Object System.Collections.Generic.List[string]
+    foreach ($row in $Grid.Rows) {
+        if ($row.IsNewRow) { continue }
+        $v = ''
+        if ($row.Cells.Count -gt 0 -and $null -ne $row.Cells[0].Value) {
+            $v = ([string]$row.Cells[0].Value).Trim()
+        }
+        if ($v -ne '') { $out.Add($v) }
+    }
+    return $out.ToArray()
+}
+
+function Set-UiGridValues {
+    param($Grid, $Values)
+    try { [void]$Grid.CancelEdit() } catch { }
+    $Grid.AllowUserToAddRows = $false
+    try { $Grid.Rows.Clear() } finally { }
+    foreach ($v in @($Values)) {
+        $t = ([string]$v).Trim()
+        if ($t -ne '') { [void]$Grid.Rows.Add([string]$t) }
+    }
+    $Grid.AllowUserToAddRows = $true
+}
+
+function Join-UiListText {
+    param($Comments, $Values)
+    $all = New-Object System.Collections.Generic.List[string]
+    foreach ($c in @($Comments)) {
+        if ($null -ne $c -and ([string]$c).Trim() -ne '') { $all.Add([string]$c) }
+    }
+    foreach ($v in @($Values)) {
+        $t = ([string]$v).Trim()
+        if ($t -ne '') { $all.Add($t) }
+    }
+    return ($all -join "`n")
+}
+
+function Get-UiListEditorText {
+    param($Ed)
+    if (-not $Ed) { return '' }
+    return (Join-UiListText -Comments $Ed.Comments -Values @(Get-UiGridValues $Ed.Grid))
+}
+
+function Add-UiListItems {
+    param([string]$File, $Items)
+    $ed = $script:ListEditors[$File]
+    if (-not $ed) { return }
+    $current = @(Get-UiGridValues $ed.Grid)
     $seen = @{}
-    foreach ($file in @('list-general.txt', 'list-google.txt', 'list-exclude.txt')) {
-        $path = Join-Path $listsDir $file
-        if (-not (Test-Path -LiteralPath $path)) { continue }
-        foreach ($line in [IO.File]::ReadAllLines($path, [Text.Encoding]::UTF8)) {
-            $v = $line.Trim()
-            if ($v -eq '' -or $v.StartsWith('#')) { continue }
-            $v = $v.TrimStart('!')
-            if ($v -eq '' -or $seen.ContainsKey($v.ToLowerInvariant())) { continue }
-            $seen[$v.ToLowerInvariant()] = $true
-            $domains.Add($v)
-        }
+    foreach ($x in $current) {
+        $k = ([string]$x).Trim().ToLowerInvariant()
+        if ($k -ne '') { $seen[$k] = $true }
     }
-    $domains.Sort()
-
-    $dlg = New-Object System.Windows.Forms.Form
-    $dlg.Text = 'Домены из сборки (' + $domains.Count + ')'
-    $dlg.Size = New-Object System.Drawing.Size(760, 580)
-    $dlg.MinimumSize = New-Object System.Drawing.Size(560, 420)
-    $dlg.StartPosition = 'CenterParent'
-    $dlg.BackColor = C $script:T.Bg
-    $dlg.ForeColor = C $script:T.Text
-    $dlg.Font = $script:FontBase
-    try { $dlg.Icon = $script:Ui.Form.Icon } catch { }
-    [void]$dlg.Add_Shown({ try { [DarkTitle]::Apply($dlg.Handle) } catch { } })
-
-    $search = New-Object System.Windows.Forms.TextBox
-    $search.Location = New-Object System.Drawing.Point(16, 16)
-    $search.Size = New-Object System.Drawing.Size(710, 24)
-    $search.BorderStyle = 'FixedSingle'
-    $search.BackColor = C $script:T.Card2
-    $search.ForeColor = C $script:T.Text
-    $search.Font = $script:FontBase
-    [void]$dlg.Controls.Add($search)
-
-    $list = New-Object System.Windows.Forms.ListBox
-    $list.Location = New-Object System.Drawing.Point(16, 50)
-    $list.Size = New-Object System.Drawing.Size(710, 420)
-    $list.Anchor = 'Top,Left,Right,Bottom'
-    $list.BackColor = C $script:T.Side
-    $list.ForeColor = C $script:T.Text
-    $list.BorderStyle = 'FixedSingle'
-    $list.SelectionMode = 'MultiExtended'
-    $list.IntegralHeight = $false
-    $list.Font = $script:FontBase
-    [void]$dlg.Controls.Add($list)
-
-    $hint = New-Object System.Windows.Forms.Label
-    $hint.AutoSize = $false
-    $hint.Location = New-Object System.Drawing.Point(16, 476)
-    $hint.Size = New-Object System.Drawing.Size(450, 20)
-    $hint.Anchor = 'Bottom,Left'
-    $hint.ForeColor = C $script:T.Dim
-    $hint.Font = $script:FontSmall
-    $hint.Text = 'Выберите домены (Ctrl/Shift) и добавьте в свой список.'
-    [void]$dlg.Controls.Add($hint)
-
-    $fill = {
-        param($query)
-        $list.BeginUpdate()
-        $list.Items.Clear()
-        $added = 0
-        foreach ($d in $domains) {
-            if ($query -ne '' -and -not $d.ToLowerInvariant().Contains($query.ToLowerInvariant())) { continue }
-            [void]$list.Items.Add($d)
-            $added++
-            if ($added -ge 3000) { break }
-        }
-        $list.EndUpdate()
+    $vals = New-Object System.Collections.Generic.List[string]
+    foreach ($x in $current) { $vals.Add([string]$x) }
+    $added = 0
+    foreach ($p in @($Items)) {
+        $name = ([string]$p).Trim()
+        if ($name -eq '') { continue }
+        $k = $name.ToLowerInvariant()
+        if ($seen.ContainsKey($k)) { continue }
+        $seen[$k] = $true
+        $vals.Add($name)
+        $added++
     }
-
-    $search.Add_TextChanged({ & $fill $search.Text.Trim() })
-
-    $btnAdd = New-Object System.Windows.Forms.Button
-    $btnAdd.Text = 'Добавить в мой список'
-    $btnAdd.Location = New-Object System.Drawing.Point(476, 470)
-    $btnAdd.Size = New-Object System.Drawing.Size(180, 30)
-    $btnAdd.Anchor = 'Bottom,Right'
-    $btnAdd.FlatStyle = 'Flat'
-    $btnAdd.BackColor = C $script:T.Accent
-    $btnAdd.ForeColor = [System.Drawing.Color]::White
-    [void]$dlg.Controls.Add($btnAdd)
-
-    $btnClose = New-Object System.Windows.Forms.Button
-    $btnClose.Text = 'Закрыть'
-    $btnClose.Location = New-Object System.Drawing.Point(664, 470)
-    $btnClose.Size = New-Object System.Drawing.Size(62, 30)
-    $btnClose.Anchor = 'Bottom,Right'
-    $btnClose.FlatStyle = 'Flat'
-    $btnClose.BackColor = C $script:T.Card2
-    $btnClose.ForeColor = C $script:T.Text
-    [void]$dlg.Controls.Add($btnClose)
-    $btnClose.Add_Click({ $dlg.Close() })
-
-    $btnAdd.Add_Click({
-        $ed = $script:ListEditors[$TargetFile]
-        if (-not $ed) { $dlg.Close(); return }
-        $picked = @($list.SelectedItems)
-        if ($picked.Count -eq 0) { return }
-        $existing = @($ed.Box.Text -split "`n" | ForEach-Object { $_.Trim().ToLowerInvariant() })
-        $text = $ed.Box.Text
-        $add = 0
-        foreach ($p in $picked) {
-            $name = [string]$p
-            if ($existing -contains $name.ToLowerInvariant()) { continue }
-            $text = $text.TrimEnd() + [Environment]::NewLine + $name
-            $add++
-        }
-        $ed.Box.Text = $text
-        Update-UiListCounter $TargetFile
-        Write-EasyLog ('Добавлено доменов: ' + $add + '. Не забудьте «Сохранить».') 'INFO'
-        $dlg.Close()
-    })
-
-    & $fill ''
-    [void]$dlg.ShowDialog($script:Ui.Form)
+    if ($added -gt 0) {
+        Set-UiGridValues -Grid $ed.Grid -Values $vals.ToArray()
+        Update-UiListCounter $File
+        $what = 'доменов'
+        if ($ed.Kind -eq 'ipset') { $what = 'IP/подсетей' }
+        Write-EasyLog ('Добавлено ' + $what + ': ' + $added + '. Не забудьте «Сохранить».') 'OK'
+    } else {
+        Write-EasyLog 'Все выбранные записи уже есть в вашем списке.' 'INFO'
+    }
 }
 
 function Update-UiListCounter {
     param([string]$File)
     $ed = $script:ListEditors[$File]
     if (-not $ed) { return }
-    $m = Measure-UiList -Text $ed.Box.Text -Kind $ed.Kind
+    $values = @(Get-UiGridValues $ed.Grid)
+    $m = Measure-UiList -Text ($values -join "`n") -Kind $ed.Kind
     $text = 'записей: ' + $m.Count
     if ($m.Bad -gt 0) {
         $text += '   ·   подозрительных: ' + $m.Bad
@@ -1767,14 +1798,14 @@ $listHost.Anchor = 'Top,Left,Right,Bottom'
 [void]$pageLists.Controls.Add($listHost)
 
 function New-UiListEditor {
-    param($Parent, [string]$File, [string]$Kind, [string]$Hint, [string]$BaseFile, [string]$Action = 'add')
+    param($Parent, [string]$File, [string]$Kind, [string]$Hint, [string[]]$BaseFiles, [string]$Action = 'add')
 
-    $card = New-Card -Parent $Parent -Title 'Редактор' -X 0 -Y 0 -W 920 -H 392
+    $card = New-Card -Parent $Parent -Title 'Редактор списка' -X 0 -Y 0 -W 920 -H 392
     $card.Visible = $false
 
     $hintLabel = New-UiLabel -Parent $card -Text $Hint -X 16 -Y 28 -W 550 -H 18 -Color $script:T.Dim -Font $script:FontSmall
 
-    # --- мой список (слева)
+    # --- мой список (слева): редактируемые строки прямо в таблице
     $wrap = New-Object System.Windows.Forms.Panel
     $wrap.Location = New-Object System.Drawing.Point(12, 52)
     $wrap.Size = New-Object System.Drawing.Size(556, 268)
@@ -1793,29 +1824,26 @@ function New-UiListEditor {
     })
     [void]$card.Controls.Add($wrap)
 
-    $box = New-Object System.Windows.Forms.TextBox
-    $box.Multiline = $true
-    $box.ScrollBars = 'Both'
-    $box.WordWrap = $false
-    $box.AcceptsReturn = $true
-    $box.BorderStyle = 'None'
-    $box.BackColor = C $script:T.Side
-    $box.ForeColor = C $script:T.Text
-    $box.Font = $script:FontMono
-    $box.Location = New-Object System.Drawing.Point(10, 8)
-    $box.Size = New-Object System.Drawing.Size(536, 252)
-    $box.Text = Read-UiListText $File
-    [void]$wrap.Controls.Add($box)
+    $gridTitle = 'Домены (Enter — сохранить строку, Del — удалить выбранные)'
+    if ($Kind -eq 'ipset') { $gridTitle = 'IP / подсети (Enter — сохранить строку, Del — удалить выбранные)' }
+    $grid = New-UiListGrid -Parent $wrap -X 8 -Y 8 -W 540 -H 252 -Title $gridTitle
+    $grid.Tag = @{ File = $File }
 
     $mineTitle = 'Мой список (работает вместе со списком сборки)'
-    $lblMine = New-UiLabel -Parent $card -Text $mineTitle -X 12 -Y 322 -W 520 -H 18 -Color $script:T.Dim -Font $script:FontSmall
-    $counter = New-UiLabel -Parent $card -Text 'записей: 0' -X 12 -Y 340 -W 300 -H 18 -Color $script:T.Dim -Font $script:FontSmall
+    $lblMine = New-UiLabel -Parent $card -Text $mineTitle -X 12 -Y 322 -W 300 -H 18 -Color $script:T.Dim -Font $script:FontSmall
+    $counter = New-UiLabel -Parent $card -Text 'записей: 0' -X 12 -Y 340 -W 290 -H 18 -Color $script:T.Dim -Font $script:FontSmall
+
+    $btnAddRow = New-UiButton -Parent $card -Text 'Новая строка' -Kind 'ghost' -X 292 -Y 324 -W 100 -H 24
+    $btnDelRow = New-UiButton -Parent $card -Text 'Удалить' -Kind 'ghost' -X 396 -Y 324 -W 70 -H 24
+    $btnAddRow.Tag.File = $File
+    $btnDelRow.Tag.File = $File
 
     # --- список из сборки (справа): то, что уже работает
     $baseTitle = 'Список сборки (включён всегда)'
     if ($Action -eq 'exclude') { $baseTitle = 'Сборка: выберите, что исключить' }
     $baseLabel = New-UiLabel -Parent $card -Text $baseTitle -X 584 -Y 28 -W 320 -H 18 -Color $script:T.Text -Font $script:FontSmall
     $search = New-UiInput -Parent $card -Text '' -X 582 -Y 50 -W 326 -H 28
+    $search.Tag = @{ File = $File }
 
     $baseList = New-Object System.Windows.Forms.ListBox
     $baseList.Location = New-Object System.Drawing.Point(582, 86)
@@ -1826,72 +1854,162 @@ function New-UiListEditor {
     $baseList.SelectionMode = 'MultiExtended'
     $baseList.IntegralHeight = $false
     $baseList.Font = $script:FontBase
+    $baseList.Tag = @{ File = $File }
     [void]$card.Controls.Add($baseList)
 
     $baseAll = New-Object System.Collections.Generic.List[string]
-    $basePath = Join-Path (Join-Path (Get-EasyRoot) 'lists') $BaseFile
-    if (Test-Path -LiteralPath $basePath) {
-        $seen = @{}
+    $seenBase = @{}
+    foreach ($bf in @($BaseFiles)) {
+        $basePath = Join-Path (Join-Path (Get-EasyRoot) 'lists') $bf
+        if (-not (Test-Path -LiteralPath $basePath)) { continue }
         foreach ($line in [IO.File]::ReadAllLines($basePath, [Text.Encoding]::UTF8)) {
             $v = $line.Trim()
             if ($v -eq '' -or $v.StartsWith('#')) { continue }
             $key = $v.ToLowerInvariant()
-            if ($seen.ContainsKey($key)) { continue }
-            $seen[$key] = $true
+            if ($seenBase.ContainsKey($key)) { continue }
+            $seenBase[$key] = $true
             $baseAll.Add($v)
         }
-        $baseAll.Sort()
     }
+    if ($baseAll.Count -gt 0) { $baseAll.Sort() }
 
-    $fillBase = {
-        param([string]$query)
-        $baseList.BeginUpdate()
-        $baseList.Items.Clear()
-        $n = 0
-        foreach ($d in $baseAll) {
-            if ($query -ne '' -and -not $d.ToLowerInvariant().Contains($query.ToLowerInvariant())) { continue }
-            [void]$baseList.Items.Add($d)
-            $n++
-            if ($n -ge 2000) { break }
-        }
-        $baseList.EndUpdate()
-    }
-    $search.Add_TextChanged({ & $fillBase $search.Text.Trim() })
-    & $fillBase ''
+    $initial = Read-UiListData $File
+    Set-UiGridValues -Grid $grid -Values $initial.Values.ToArray()
 
     $addText = 'Добавить в мой список'
     if ($Action -eq 'exclude') { $addText = 'Исключить выбранные' }
     $bAddBase = New-UiButton -Parent $card -Text $addText -Kind 'secondary' -X 582 -Y 288 -W 326 -H 30
-    $bAddBase.Add_Click({
-        $ed = $script:ListEditors[$File]
+    $bAddBase.Tag.File = $File
+
+    $script:ListEditors[$File] = @{
+        Card = $card; Grid = $grid; Counter = $counter; Kind = $Kind; Comments = $initial.Comments
+        Search = $search; BaseList = $baseList; BaseAll = $baseAll
+    }
+    Update-UiListCounter $File
+
+    # Заполняем список сборки (с учётом поиска).
+    $baseList.BeginUpdate()
+    $baseList.Items.Clear()
+    $nBase = 0
+    foreach ($d in $baseAll) {
+        [void]$baseList.Items.Add($d)
+        $nBase++
+        if ($nBase -ge 2000) { break }
+    }
+    $baseList.EndUpdate()
+
+    $search.Add_TextChanged({
+        param($s, $e)
+        $file = [string]$s.Tag.File
+        $ed = $script:ListEditors[$file]
         if (-not $ed) { return }
-        $picked = @($baseList.SelectedItems)
-        if ($picked.Count -eq 0) { Write-EasyLog 'Выберите домены в правом списке.' 'WARN'; return }
-        $existing = @($ed.Box.Text -split "`n" | ForEach-Object { $_.Trim().ToLowerInvariant() })
-        $text = $ed.Box.Text
-        $added = 0
-        foreach ($p in $picked) {
-            $name = [string]$p
-            if ($existing -contains $name.ToLowerInvariant()) { continue }
-            $text = $text.TrimEnd() + [Environment]::NewLine + $name
-            $added++
+        $query = $s.Text.Trim()
+        $list = $ed.BaseList
+        $list.BeginUpdate()
+        $list.Items.Clear()
+        $n = 0
+        foreach ($d in $ed.BaseAll) {
+            if ($query -ne '' -and -not $d.ToLowerInvariant().Contains($query.ToLowerInvariant())) { continue }
+            [void]$list.Items.Add($d)
+            $n++
+            if ($n -ge 2000) { break }
         }
-        $ed.Box.Text = $text
-        Update-UiListCounter $File
-        Write-EasyLog ('Добавлено доменов: ' + $added + '. Нажмите «Сохранить».') 'OK'
+        $list.EndUpdate()
+    })
+
+    $bAddBase.Add_Click({
+        param($s, $e)
+        $file = [string]$s.Tag.File
+        $ed = $script:ListEditors[$file]
+        if (-not $ed) { return }
+        $picked = @($ed.BaseList.SelectedItems)
+        if ($picked.Count -eq 0) { Write-EasyLog 'Выберите элементы в правом списке.' 'WARN'; return }
+        Add-UiListItems -File $file -Items $picked
+    })
+    $baseList.Add_DoubleClick({
+        param($s, $e)
+        if ($null -ne $s.SelectedItem) {
+            Add-UiListItems -File ([string]$s.Tag.File) -Items @([string]$s.SelectedItem)
+        }
     })
 
     $bSave   = New-UiButton -Parent $card -Text 'Сохранить' -Kind 'primary' -X 470 -Y 330 -W 140 -H 32
     $bRevert = New-UiButton -Parent $card -Text 'Отменить' -Kind 'secondary' -X 620 -Y 330 -W 120 -H 32
     $bImport = New-UiButton -Parent $card -Text 'Импорт' -Kind 'ghost' -X 748 -Y 330 -W 80 -H 32
     $bExport = New-UiButton -Parent $card -Text 'Экспорт' -Kind 'ghost' -X 834 -Y 330 -W 84 -H 32
+    $bSave.Tag.File = $File
+    $bRevert.Tag.File = $File
+    $bImport.Tag.File = $File
+    $bExport.Tag.File = $File
 
-    $script:ListEditors[$File] = @{ Card = $card; Box = $box; Counter = $counter; Kind = $Kind }
+    $btnAddRow.Add_Click({
+        param($s, $e)
+        $ed = $script:ListEditors[[string]$s.Tag.File]
+        if (-not $ed) { return }
+        $g = $ed.Grid
+        if ($g.Rows.Count -eq 0) { return }
+        $ri = $g.Rows.Count - 1
+        if (-not $g.Rows[$ri].IsNewRow) {
+            $g.AllowUserToAddRows = $false
+            [void]$g.Rows.Add('')
+            $g.AllowUserToAddRows = $true
+            $ri = $g.Rows.Count - 2
+        }
+        $g.CurrentCell = $g.Rows[$ri].Cells[0]
+        [void]$g.BeginEdit($true)
+    })
+    $btnDelRow.Add_Click({
+        param($s, $e)
+        $file = [string]$s.Tag.File
+        $ed = $script:ListEditors[$file]
+        if (-not $ed) { return }
+        $g = $ed.Grid
+        $removed = 0
+        for ($ri = $g.Rows.Count - 1; $ri -ge 0; $ri--) {
+            $row = $g.Rows[$ri]
+            if ($row.IsNewRow) { continue }
+            if ($row.Selected) { $g.Rows.RemoveAt($ri); $removed++ }
+        }
+        if ($removed -gt 0) { Update-UiListCounter $file }
+        else { Write-EasyLog 'Выберите строки для удаления.' 'INFO' }
+    })
 
-    $box.Add_TextChanged({ param($s, $e) Update-UiListCounter $File })
+    $grid.Add_CellValueChanged({ param($s, $e) Update-UiListCounter ([string]$s.Tag.File) })
+    $grid.Add_RowsRemoved({ param($s, $e) Update-UiListCounter ([string]$s.Tag.File) })
+    $grid.Add_KeyDown({
+        param($s, $e)
+        if ($e.Control -and $e.KeyCode -eq [System.Windows.Forms.Keys]::V) {
+            try {
+                $txt = [System.Windows.Forms.Clipboard]::GetText()
+                if ($null -ne $txt -and ($txt.Contains("`r") -or $txt.Contains("`n"))) {
+                    $e.Handled = $true
+                    $file = [string]$s.Tag.File
+                    $ed = $script:ListEditors[$file]
+                    if (-not $ed) { return }
+                    $vals = New-Object System.Collections.Generic.List[string]
+                    foreach ($x in @(Get-UiGridValues $ed.Grid)) { $vals.Add([string]$x) }
+                    $added = 0
+                    foreach ($line in ($txt -split "\r?\n")) {
+                        $v = $line.Trim()
+                        if ($v -eq '' -or $v.StartsWith('#')) { continue }
+                        $vals.Add($v)
+                        $added++
+                    }
+                    Set-UiGridValues -Grid $ed.Grid -Values $vals.ToArray()
+                    Update-UiListCounter $file
+                    Write-EasyLog ('Вставлено строк из буфера: ' + $added + '. Не забудьте «Сохранить».') 'INFO'
+                }
+            } catch { }
+        }
+    })
+
     $bSave.Add_Click({
-        $ed = $script:ListEditors[$File]
-        $m = Measure-UiList -Text $ed.Box.Text -Kind $ed.Kind
+        param($s, $e)
+        $file = [string]$s.Tag.File
+        $ed = $script:ListEditors[$file]
+        if (-not $ed) { return }
+        $text = Get-UiListEditorText $ed
+        $m = Measure-UiList -Text $text -Kind $ed.Kind
         if ($m.Bad -gt 0) {
             $what = 'домен'
             if ($ed.Kind -eq 'ipset') { $what = 'IP/подсеть' }
@@ -1899,50 +2017,69 @@ function New-UiListEditor {
             if (-not (Confirm-Ui $msg)) { return }
         }
         try {
-            Save-UiListText -File $File -Text $ed.Box.Text
-            Write-EasyLog ('Список ' + $File + ' сохранён (' + $m.Count + ' записей). Резервная копия: ' + $File + '.bak') 'OK'
-            Update-UiListCounter $File
+            Save-UiListText -File $file -Text $text
+            Write-EasyLog ('Список ' + $file + ' сохранён (' + $m.Count + ' записей). Резервная копия: ' + $file + '.bak') 'OK'
+            Update-UiListCounter $file
         } catch {
             Show-UiError ('Не удалось сохранить: ' + $_.Exception.Message)
         }
     })
     $bRevert.Add_Click({
-        $ed = $script:ListEditors[$File]
-        $ed.Box.Text = Read-UiListText $File
-        Update-UiListCounter $File
-        Write-EasyLog ('Правки списка ' + $File + ' отменены.') 'INFO'
+        param($s, $e)
+        $file = [string]$s.Tag.File
+        $ed = $script:ListEditors[$file]
+        if (-not $ed) { return }
+        $data = Read-UiListData $file
+        $ed.Comments = $data.Comments
+        Set-UiGridValues -Grid $ed.Grid -Values $data.Values.ToArray()
+        Update-UiListCounter $file
+        Write-EasyLog ('Правки списка ' + $file + ' отменены.') 'INFO'
     })
     $bImport.Add_Click({
+        param($s, $e)
+        $file = [string]$s.Tag.File
         $dlg = New-Object System.Windows.Forms.OpenFileDialog
         $dlg.Filter = 'Текст (*.txt)|*.txt|Все файлы (*.*)|*.*'
         $dlg.Title = 'Импорт списка'
         if ($dlg.ShowDialog() -ne 'OK') { return }
         try {
-            $text = [IO.File]::ReadAllText($dlg.FileName, [Text.Encoding]::UTF8)
-            $ed = $script:ListEditors[$File]
-            if ($ed.Box.Text.Trim() -ne '') { $ed.Box.Text = $ed.Box.Text.TrimEnd() + [Environment]::NewLine + $text } else { $ed.Box.Text = $text }
-            Write-EasyLog ('Импортировано из ' + $dlg.FileName + ' — не забудьте «Сохранить».') 'INFO'
+            $ed = $script:ListEditors[$file]
+            $vals = New-Object System.Collections.Generic.List[string]
+            foreach ($x in @(Get-UiGridValues $ed.Grid)) { $vals.Add([string]$x) }
+            $added = 0
+            foreach ($line in [IO.File]::ReadAllLines($dlg.FileName, [Text.Encoding]::UTF8)) {
+                $v = $line.Trim()
+                if ($v -eq '' -or $v.StartsWith('#')) { continue }
+                $vals.Add($v)
+                $added++
+            }
+            Set-UiGridValues -Grid $ed.Grid -Values $vals.ToArray()
+            Update-UiListCounter $file
+            Write-EasyLog ('Импортировано строк: ' + $added + ' из ' + $dlg.FileName + ' — не забудьте «Сохранить».') 'INFO'
         } catch { Show-UiError ('Импорт не удался: ' + $_.Exception.Message) }
     })
     $bExport.Add_Click({
+        param($s, $e)
+        $file = [string]$s.Tag.File
         $dlg = New-Object System.Windows.Forms.SaveFileDialog
         $dlg.Filter = 'Текст (*.txt)|*.txt'
-        $dlg.FileName = $File
+        $dlg.FileName = $file
         if ($dlg.ShowDialog() -ne 'OK') { return }
         try {
-            $ed = $script:ListEditors[$File]
-            [IO.File]::WriteAllText($dlg.FileName, $ed.Box.Text, (New-Object System.Text.UTF8Encoding($false)))
+            $ed = $script:ListEditors[$file]
+            $outText = Get-UiListEditorText $ed
+            if ($outText.Length -gt 0 -and -not $outText.EndsWith("`n")) { $outText += "`n" }
+            [IO.File]::WriteAllText($dlg.FileName, ($outText -replace "`n", "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
             Write-EasyLog ('Список экспортирован: ' + $dlg.FileName) 'OK'
         } catch { Show-UiError ('Экспорт не удался: ' + $_.Exception.Message) }
     })
 
-    Update-UiListCounter $File
     return $card
 }
 
-$cardGeneral = New-UiListEditor -Parent $listHost -File 'list-general-user.txt' -Kind 'domains' -BaseFile 'list-general.txt' -Action 'add' -Hint 'Мой список: домены, которым нужен обход. По одному в строке, решётка # — комментарий (ставить не обязательно).'
-$cardExclude = New-UiListEditor -Parent $listHost -File 'list-exclude-user.txt' -Kind 'domains' -BaseFile 'list-general.txt' -Action 'exclude' -Hint 'Мой список исключений: этим доменам обход НЕ нужен (банки, госуслуги). По одному в строке.'
-$cardIpExclude = New-UiListEditor -Parent $listHost -File 'ipset-exclude-user.txt' -Kind 'ipset' -BaseFile 'ipset-all.txt' -Action 'exclude' -Hint 'IP и подсети, которые не трогать: 1.2.3.4 или 10.0.0.0/8, по одному в строке.'
+$cardGeneral = New-UiListEditor -Parent $listHost -File 'list-general-user.txt' -Kind 'domains' -BaseFiles @('list-general.txt', 'list-youtube.txt', 'list-google.txt') -Action 'add' -Hint 'Вводите домены прямо в строки списка. Enter — сохранить строку, Del — удалить выбранные.'
+$cardExclude = New-UiListEditor -Parent $listHost -File 'list-exclude-user.txt' -Kind 'domains' -BaseFiles @('list-general.txt', 'list-youtube.txt', 'list-google.txt') -Action 'exclude' -Hint 'Этим доменам обход НЕ нужен (банки, госуслуги). Вводите прямо в строки списка.'
+$cardIpExclude = New-UiListEditor -Parent $listHost -File 'ipset-exclude-user.txt' -Kind 'ipset' -BaseFiles @('ipset-all.txt') -Action 'exclude' -Hint 'IP и подсети, которые не трогать: 1.2.3.4 или 10.0.0.0/8. Вводите прямо в строки списка.'
 
 $cardBase = New-Card -Parent $listHost -Title 'Базовые списки (только чтение)' -X 0 -Y 0 -W 920 -H 392
 $cardBase.Visible = $false
@@ -2124,7 +2261,6 @@ function Select-UiListTab {
         if ($k -eq $key) { $btn.Tag.Kind = 'primary' } else { $btn.Tag.Kind = 'secondary' }
         $btn.Invalidate()
     }
-    if ($key -eq 'base' -and $script:Ui.BaseBox -eq $null) { }
 }
 
 function Update-UiSettings {
@@ -2151,6 +2287,7 @@ $btnInstall.Add_Click({
         try { [void](Install-EasyService -Preset $preset) }
         catch { Write-EasyLog ('Установка не удалась: ' + $_.Exception.Message) 'ERR' }
     }
+    try { Refresh-UiPresets } catch { }
     Update-UiStatus
 })
 
@@ -2229,12 +2366,14 @@ $btnOpenPreset.Add_Click({
 })
 $btnRunTest.Add_Click({ Start-UiPresetLiveTest -Which 'selected' })
 
-$cmbBase.Add_SelectedIndexChanged({
+function Update-UiBaseBox {
     $name = [string]$cmbBase.SelectedItem
     if ($name -eq '') { return }
-    $baseBox.Text = if (Test-Path -LiteralPath (Get-UiListPath $name)) { Read-UiListText $name } else { '(файл не найден)' }
+    if (Test-Path -LiteralPath (Get-UiListPath $name)) { $baseBox.Text = Read-UiListText $name }
+    else { $baseBox.Text = '(файл не найден)' }
     $baseBox.SelectionStart = 0
-})
+}
+$cmbBase.Add_SelectedIndexChanged({ Update-UiBaseBox })
 $btnBaseOpen.Add_Click({
     $path = Get-UiListPath ([string]$cmbBase.SelectedItem)
     if (Test-Path -LiteralPath $path) { Start-Process -FilePath 'notepad.exe' -ArgumentList @('"' + $path + '"') }
@@ -2246,6 +2385,7 @@ $btnBaseUpdate.Add_Click({
         catch { Write-EasyLog ('Обновление не удалось: ' + $_.Exception.Message) 'ERR' }
     }
     $cmbBase.SelectedItem = 'ipset-all.txt'
+    Update-UiBaseBox
 })
 
 $btnOpenFolder.Add_Click({ Start-Process -FilePath 'explorer.exe' -ArgumentList @((Get-EasyRoot)) })
@@ -2373,7 +2513,7 @@ $btnUninstall.Add_Click({
     }
     # Удаляем всё, что можем, сразу: настройки, логи, списки, пресеты.
     Invoke-UiBusy {
-        foreach ($junk in @('easy.settings.json', 'logs', 'lists', 'presets', 'lua', 'fake', 'core')) {
+        foreach ($junk in @('easy.settings.json', 'logs', 'lists', 'presets', 'lua', 'fake', 'core', 'bin', 'tools')) {
             $path = Join-Path $root $junk
             if (Test-Path -LiteralPath $path) {
                 try { Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop }

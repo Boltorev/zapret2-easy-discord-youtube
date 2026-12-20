@@ -87,13 +87,19 @@ foreach ($name in @(Get-EasyPresetNames)) {
     }
 
     # blob=ИМЯ внутри lua-desync тоже проверить
+    $inlineBlobs = @{}
+    foreach ($a in $p.Args) {
+        if ($a -match '^--blob=([A-Za-z_][\w\-]*):') { $inlineBlobs[$Matches[1]] = $true }
+        if ($a -match '^--lua-init=([A-Za-z_][\w\-]*)\s*=') { $inlineBlobs[$Matches[1]] = $true }
+    }
+    $builtinBlobs = @('fake_default_tls', 'fake_default_http', 'zero', 'zero_256', 'zero_512', 'zero_1024', 'live_tls')
     foreach ($a in $p.Args) {
         foreach ($m in [regex]::Matches($a, 'blob=([A-Za-z_][\w\-]*)')) {
             $b = $m.Groups[1].Value
-            if ($b -in @('fake_default_tls', 'fake_default_http', 'zero', 'zero_256', 'zero_512', 'zero_1024')) { continue }
+            if ($builtinBlobs -contains $b) { continue }
             if ($blobNames.ContainsKey($b)) { continue }
-            if ($a -match ('blob=' + [regex]::Escape($b) + '[:=]@')) { continue }
-            if ($a -match ('blob=' + [regex]::Escape($b) + ':\w')) { }
+            if ($inlineBlobs.ContainsKey($b)) { continue }
+            $problems.Add($name + ': блоб "' + $b + '" не описан ни в --blob, ни в lua\blobs.lua')
         }
     }
 }

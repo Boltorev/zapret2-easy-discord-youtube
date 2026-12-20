@@ -40,7 +40,7 @@ function Invoke-EasyDiagnostics {
     $root = Get-EasyRoot
     Write-EasyLog ("Папка сборки: " + $root) 'INFO'
     $issues = @(Test-EasyPath)
-    if ($issues.Count -eq 0) { Write-DiagOk 'Путь сборки: проблем нет (без кириллицы и пробелов)' }
+    if ($issues.Count -eq 0) { Write-DiagOk 'Путь сборки: проблем нет' }
     else { foreach ($i in $issues) { Write-DiagWarn ("Путь: " + $i) } }
 
     if ($root -match '(?i)onedrive') {
@@ -135,9 +135,10 @@ function Invoke-EasyDiagnostics {
         }
     }
 
+    $allSvc = ''
+    try { $allSvc = (& sc.exe query type= service state= all 2>&1) -join ' ' } catch { }
     foreach ($svcPattern in @('Killer', 'SmartByte', 'TracSrvWrapper', 'EPWD')) {
-        $all = (& sc.exe query type= service state= all 2>&1) -join ' '
-        if ($all -match [regex]::Escape($svcPattern)) {
+        if ($allSvc -match ('(?i)(?:^|\s)' + [regex]::Escape($svcPattern) + '(?:\s|$)')) {
             $conflicts++
             Write-DiagWarn ("Найдена служба $svcPattern — известны конфликты с перехватом трафика.")
         }

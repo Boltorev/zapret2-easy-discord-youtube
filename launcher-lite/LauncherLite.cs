@@ -51,7 +51,7 @@ internal static class LauncherLite
                 FileName = "powershell.exe",
                 Arguments = arguments,
                 UseShellExecute = false,
-                CreateNoWindow = false,
+                CreateNoWindow = true,
                 WorkingDirectory = exeDir,
             };
 

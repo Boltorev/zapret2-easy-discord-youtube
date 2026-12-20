@@ -174,8 +174,12 @@ function Read-EasyPreset {
             # Разбор с учётом кавычек: аргумент с пробелами внутри кавычек
             # остаётся одним токеном ("C:\Мой запрет\lists\x.txt",
             # --name="Domain Quic"). Кавычки снимаются, пробелы сохраняются.
-            $expanded = $line.Replace('{ROOT}', $root)
-            foreach ($tok in (Split-EasyArgs $expanded)) { $current.Add($tok) }
+            # {ROOT} подставляем ПОСЛЕ разбиения на токены: иначе путь к сборке
+            # с пробелами ("Zapret2 Easy", "Windows - GUI") разорвёт аргумент
+            # на несколько частей до того, как его успеют заключить в кавычки.
+            foreach ($tok in (Split-EasyArgs $line)) {
+                $current.Add($tok.Replace('{ROOT}', $root))
+            }
             continue
         }
         throw "${file}:${lineNo}: аргументы вне секции [args]"

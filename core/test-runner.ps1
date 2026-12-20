@@ -215,12 +215,14 @@ function Invoke-CurlProbe {
 }
 
 function Send-TrafficRound {
-    param([string[]]$Domains, [int]$TimeoutSec = 6)
+    param([string[]]$Domains, [int]$TimeoutSec = 6, [datetime]$Deadline = [datetime]::MaxValue)
 
     $probes = New-Object System.Collections.Generic.List[object]
     foreach ($d in $Domains) {
+        if ((Get-Date) -ge $Deadline) { break }
         $probes.Add((Invoke-CurlProbe -Domain $d -TimeoutSec $TimeoutSec))
     }
+    if ((Get-Date) -ge $Deadline) { return @($probes.ToArray()) }
 
     # UDP: без реальных клиентов Discord сигнатурные фильтры могут не совпасть,
     # поэтому UDP-инстансы могут остаться неупражнёнными - это видно в отчёте.

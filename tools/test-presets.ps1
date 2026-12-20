@@ -70,7 +70,9 @@ if ($serviceWasRunning) {
 }
 Start-Sleep -Milliseconds 400
 
-# Служба остановлена выше; движок запускает и останавливает сам тест.
+# Служба остановлена выше; добиваем возможные осиротевшие winws2,
+# иначе новый движок не сможет занять перехват.
+$null = Stop-EasyWinws2
 Start-Sleep -Milliseconds 300
 
 if ($Presets.Count -eq 0) { $Presets = @(Get-EasyPresetNames) }
@@ -156,7 +158,12 @@ try {
 } finally {
     if ($serviceWasRunning) {
         Write-TestLine 'INFO|возвращаю службу'
-        try { [void](Install-EasyService) } catch { Write-TestLine ('WARN|служба: ' + $_.Exception.Message) }
+        try {
+            $saved = Get-EasySettings
+            $savedPreset = [string]$saved['Preset']
+            if ($savedPreset -eq '') { $savedPreset = 'AUTO' }
+            [void](Install-EasyService -Preset $savedPreset)
+        } catch { Write-TestLine ('WARN|служба: ' + $_.Exception.Message) }
     }
 }
 
