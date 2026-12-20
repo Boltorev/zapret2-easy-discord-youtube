@@ -1,0 +1,126 @@
+name: macOS
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "macos/**"
+      - ".github/workflows/macos.yml"
+  pull_request:
+    paths:
+      - "macos/**"
+      - ".github/workflows/macos.yml"
+
+jobs:
+  build-tgws:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+            subdir: macos-arm64
+          - runner: macos-15-intel
+            arch: x86_64
+            subdir: macos-x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: macos
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build own ZapretTgWsProxy
+        run: sh ./scripts/build-tgws.sh "${{ matrix.arch }}"
+      - name: Smoke-test own TG WS proxy
+        run: |
+          set -e
+          mkdir -p /tmp/tgws-smoke/ZapretTgWsProxy_data
+          cat > /tmp/tgws-smoke/ZapretTgWsProxy_data/config.json <<'EOF'
+          {"host":"127.0.0.1","port":25443,"secret":"0123456789abcdef0123456789abcdef","dc_ip":["2:149.154.167.220","4:149.154.167.220"],"verbose":false,"buf_kb":256,"pool_size":0,"cfproxy":false,"h2":false,"cfproxy_user_domain_enabled":false,"cfproxy_user_domain":[],"cfproxy_worker_enabled":false,"cfproxy_worker_domain":[],"force_test_dc":false,"no_secure":false,"log_max_mb":5}
+          EOF
+          cp runtime/${{ matrix.subdir }}/ZapretTgWsProxy /tmp/tgws-smoke/
+          cd /tmp/tgws-smoke
+          ./ZapretTgWsProxy --portable >/tmp/tgws-smoke/out.txt 2>&1 &
+          PID=$!
+          sleep 4
+          python3 - <<'PY'
+          import socket
+          s = socket.create_connection(("127.0.0.1", 25443), timeout=3)
+          s.close()
+          print("TGWS SMOKE OK")
+          PY
+          kill $PID || true
+          wait $PID 2>/dev/null || true
+          head -n 20 /tmp/tgws-smoke/ZapretTgWsProxy_data/proxy.log
+      - name: Upload proxy build
+        uses: actions/upload-artifact@v4
+        with:
+          name: tgws-${{ matrix.arch }}
+          path: macos/runtime/${{ matrix.subdir }}/ZapretTgWsProxy
+          if-no-files-found: error
+
+  build-rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: macos
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test and build Rust app
+        run: |
+          cargo test --manifest-path Cargo.toml
+          cargo build --release --manifest-path Cargo.toml
+      - name: Upload Rust binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-${{ matrix.arch }}
+          path: macos/target/release/Zapret2Easy
+          if-no-files-found: error
+
+  package:
+    needs: [build-tgws, build-rust]
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download native binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: staging
+      - name: Download TUN runtimes
+        working-directory: macos
+        run: |
+          sh ./scripts/fetch-runtime.sh arm64
+          sh ./scripts/fetch-runtime.sh x86_64
+      - name: Assemble universal app
+        working-directory: macos
+        run: |
+          set -eu
+          mkdir -p runtime/macos-arm64 runtime/macos-x64 dist
+          cp ../staging/tgws-arm64/ZapretTgWsProxy runtime/macos-arm64/ZapretTgWsProxy
+          cp ../staging/tgws-x86_64/ZapretTgWsProxy runtime/macos-x64/ZapretTgWsProxy
+          chmod +x runtime/macos-arm64/ZapretTgWsProxy runtime/macos-x64/ZapretTgWsProxy
+          chmod +x ../staging/app-arm64/Zapret2Easy ../staging/app-x86_64/Zapret2Easy
+          lipo -create ../staging/app-arm64/Zapret2Easy ../staging/app-x86_64/Zapret2Easy -output dist/Zapret2Easy-universal
+          sh ./scripts/build-macos-app.sh universal "$PWD/dist/Zapret2Easy-universal"
+          ditto -c -k --sequesterRsrc --keepParent "dist/Zapret2-Easy-universal/Zapret2 Easy.app" "dist/Zapret2-Easy-macOS-universal.zip"
+      - name: Upload macOS app
+        uses: actions/upload-artifact@v4
+        with:
+          name: Zapret2-Easy-macOS-universal
+          path: macos/dist/Zapret2-Easy-macOS-universal.zip
+          if-no-files-found: error

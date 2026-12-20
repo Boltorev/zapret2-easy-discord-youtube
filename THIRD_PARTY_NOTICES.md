@@ -188,3 +188,13 @@ standalone-запуске. Исходный код Cygwin доступен по 
 страны. Автор сборки не несёт ответственности за последствия использования,
 за блокировки со стороны провайдера и за возможные конфликты с антивирусами
 и другим сетевым ПО.
+
+## TG WS Proxy core (macOS helper)
+
+- Автор: **Flowseal**
+- Проект: <https://github.com/Flowseal/tg-ws-proxy> (MIT, commit 22e3bb1)
+- Файлы: `macos/tgws/proxy/` (собственный headless-хелпер `ZapretTgWsProxy`;
+  адаптирован: свой entrypoint, JSON-конфиг, логирование, сборка PyInstaller)
+- Лицензия: MIT, текст в `macos/tgws/LICENSE-flowseal-tg-ws-proxy.txt`
+
+Copyright (c) 2026 Flowseal

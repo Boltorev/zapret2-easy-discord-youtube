@@ -1,0 +1,34 @@
+[package]
+name = "zapret2-easy-mac"
+version = "1.6.0"
+edition = "2021"
+license = "MIT"
+description = "Zapret2 Easy for macOS: phone-style Rust/egui interface with dpi-core engine"
+
+[[bin]]
+name = "Zapret2Easy"
+path = "src/main.rs"
+
+[workspace]
+members = []
+resolver = "2"
+
+[dependencies]
+dpi-core = { path = "vendor/dpi-core" }
+eframe = { version = "0.31.1", default-features = false, features = ["glow", "default_fonts"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+native-tls = "0.2"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+rfd = "0.15"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

@@ -1,0 +1,4 @@
+pyinstaller>=6.10
+certifi>=2024.8.30
+httpx[http2]==0.28.1
+cryptography>=42.0
